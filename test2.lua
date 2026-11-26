@@ -62627,7 +62627,11 @@ do
 				end
 
 				if state.bees >= 25 and (not playerData.Totals.Purchases.HiveSlots or playerData.Totals.Purchases.HiveSlots < 25) then
-					local slotPackage = { Category = "HiveSlot", Amount = 1 }
+					local slotPackage = {
+                        Type = "Hive Slot",
+                        Category = "HiveSlot",
+                        Amount = 1
+                    }
 					local amount = secureCall(gameApi.ItemPackages.GetCost, slotPackage, playerData).Amount
 
 					if controls["Hive Slot"] then
