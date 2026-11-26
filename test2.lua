@@ -62481,17 +62481,16 @@ do
 				"PlentyPlanter",
 			},
 		},
-		HatchEgg = function()
-			local honeycomb, v135
+        HatchEgg = function(progression, honeycomb, eggType)
+            local isHiveEmpty = true
+            for _, cells in honeycomb do
+                if next(cells) ~= nil then
+                    isHiveEmpty = false
+                    break
+                end
+            end
 
-			for k in pairs(honeycomb) do
-				v135 = nil
-				break
-			end
-
-			local eggType, progression
-
-			if not v135 then
+            if not isHiveEmpty then
 				local emptyCell
 
 				for i = 1, 10 do
@@ -62499,7 +62498,9 @@ do
 						local hiveColumn = honeycomb["x" .. i2]
 						local isAdjacent = false
 
-						if not hiveColumn or not hiveColumn["y" .. i] and not state.hive.Cells["C" .. i2 .. "," .. i].CellLocked.Value then
+                        if (not hiveColumn or not hiveColumn["y" .. i])
+                            and not state.hive.Cells["C" .. i2 .. "," .. i].CellLocked.Value
+                        then
 							for i3 = -1, 1, 2 do
 								if not ((not hiveColumn or not hiveColumn["y" .. i + i3]) and (not (i2 < 5) or not honeycomb["x" .. i2 + 1] or not honeycomb["x" .. i2 + 1]["y" .. i]) and not (not not (i2 > 1) and not (not honeycomb["x" .. i2 - 1] or not honeycomb["x" .. i2 - 1]["y" .. i]))) then
 									isAdjacent = true
