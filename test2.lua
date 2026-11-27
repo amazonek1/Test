@@ -1122,33 +1122,31 @@ local threads = { list = {} }
 local connections = { list = {} }
 
 gameApi.SetupSecureCall = function()
-	if not secureCall then
-		secureCall = newcclosure(function(n, ...)
-			local Z, p
-			local q
-			threadCount += 1
+    if not secureCall then
+        secureCall = newcclosure(function(callback, ...)
+            local success, results
+            local completed = false
+            threadCount += 1
 
-			threads.list[threadCount] = task.spawn(function(...)
-				setthreadidentity(5)
+            threads:Add(threadCount, function(...)
+                success, results = pcall(function(...)
+                    setthreadidentity(5)
+                    return table.pack(callback(...))
+                end, ...)
+                completed = true
+            end, ...)
 
-				Z, p = pcall(function(...)
-					return table.pack(n(...))
-				end, ...)
+            while not completed do
+                task.wait()
+            end
 
-				q = true
-			end, ...)
+            if not success then
+                error(results, 0)
+            end
 
-			while not q do
-				task.wait()
-			end
-
-			if not Z then
-				error(p)
-			end
-
-			return table.unpack(p)
-		end)
-	end
+            return table.unpack(results, 1, results.n)
+        end)
+    end
 end
 
 gameApi.Setup = function(api)
@@ -1412,12 +1410,45 @@ serializeTable = function(value, depth)
 	return table.concat(lines, "\n")
 end
 
-threads.Add = function(manager, threadId, callback)
-	local thread = task.spawn(callback)
+threads.Create = function(manager, threadId, callback)
+    manager:Cancel(threadId)
+    local thread
+    thread = coroutine.create(function(...)
+        local results = table.pack(pcall(callback, ...))
+        if manager.list[threadId] == thread then
+            manager.list[threadId] = nil
+        end
+        if not results[1] then
+            error(results[2], 0)
+        end
 
-	if thread then
-		manager.list[threadId] = thread
-	end
+        return table.unpack(results, 2, results.n)
+    end)
+    -- Register before scheduling: task.spawn may finish before returning its thread.
+    manager.list[threadId] = thread
+    return thread
+end
+
+threads.Add = function(manager, threadId, callback, ...)
+    local thread = manager:Create(threadId, callback)
+    local success, message = pcall(task.spawn, thread, ...)
+    if not success then
+        manager:Cancel(threadId)
+        error(message, 0)
+    end
+
+    return thread
+end
+
+threads.Delay = function(manager, threadId, duration, callback, ...)
+    local thread = manager:Create(threadId, callback)
+    local success, message = pcall(task.delay, duration, thread, ...)
+    if not success then
+        manager:Cancel(threadId)
+        error(message, 0)
+    end
+
+    return thread
 end
 
 threads.Get = function(manager, threadId)
@@ -1447,7 +1478,10 @@ threads.CancelAll = function(manager)
 end
 
 connections.Add = function(manager, connectionId, connection)
-	manager.list[connectionId] = connection
+    if manager.list[connectionId] ~= connection then
+        manager:Cancel(connectionId)
+    end
+    manager.list[connectionId] = connection
 end
 
 connections.Get = function(manager, connectionId)
@@ -1467,7 +1501,7 @@ connections.Cancel = function(manager, connectionId)
 end
 
 connections.CancelAll = function(manager)
-	for k, connection in pairs(connections.list) do
+	for k, connection in pairs(manager.list) do
 		pcall(function()
 			connection:Disconnect()
 		end)
@@ -41700,7 +41734,7 @@ do
 						threadCount += 1
 						tracked.cogsaws[sawEntry] = true
 
-						threads.list[threadCount] = task.delay(effectData.EndTime - workspace.ServerTime.Value, function()
+						threads:Delay(threadCount, effectData.EndTime - workspace.ServerTime.Value, function()
 							if tracked then
 								tracked.cogsaws[sawEntry] = nil
 							end
@@ -41719,7 +41753,7 @@ do
 							threadCount += 1
 							tracked.bubbles[effectData.ID] = bubbleEntry
 
-							threads.list[threadCount] = task.delay(effectData.Dur, function()
+							threads:Delay(threadCount, effectData.Dur, function()
 								if tracked then
 									tracked.bubbles[effectData.ID] = nil
 								end
@@ -41732,7 +41766,7 @@ do
 								threadCount += 1
 								tracked.showers[showerEntry] = true
 
-								threads.list[threadCount] = task.delay(2, function()
+								threads:Delay(threadCount, 2, function()
 									if tracked then
 										tracked.showers[showerEntry] = nil
 									end
@@ -41752,7 +41786,7 @@ do
 									tracked.flames[effectData.P] = flameData
 									threadCount += 1
 
-									threads.list[threadCount] = task.delay(flameData.T, function()
+									threads:Delay(threadCount, flameData.T, function()
 										if not (not tracked or flameData.Dark) then
 											tracked.flames[effectData.P] = nil
 										end
@@ -41774,7 +41808,7 @@ do
 									flameEntry.Dark = effectData.D
 									flameEntry.T = math.min(effectData.T, 6)
 
-									threads.list[threadCount] = task.delay(flameEntry.T, function()
+									threads:Delay(threadCount, flameEntry.T, function()
 										if tracked then
 											tracked.flames[effectData.P] = nil
 										end
@@ -41785,7 +41819,7 @@ do
 								threadCount += 1
 								tracked.meteors[meteorEntry] = true
 
-								threads.list[threadCount] = task.delay(effectData.FallDuration, function()
+								threads:Delay(threadCount, effectData.FallDuration, function()
 									if tracked then
 										tracked.meteors[meteorEntry] = nil
 									end
@@ -41801,7 +41835,7 @@ do
 								threadCount += 1
 								tracked.petals[petalEntry] = true
 
-								threads.list[threadCount] = task.delay(effectData.Duration, function()
+								threads:Delay(threadCount, effectData.Duration, function()
 									if tracked then
 										tracked.petals[petalEntry] = nil
 									end
@@ -41817,7 +41851,7 @@ do
 							threadCount += 1
 							tracked.crabcoconuts[trackedEntry] = os.time()
 
-							threads.list[threadCount] = task.delay(2.6, function()
+							threads:Delay(threadCount, 2.6, function()
 								if tracked then
 									tracked.crabcoconuts[trackedEntry] = nil
 								end
@@ -41828,7 +41862,7 @@ do
 								threadCount += 1
 								tracked.coconuts[coconutEntry] = true
 
-								threads.list[threadCount] = task.delay(effectData.Dur, function()
+								threads:Delay(threadCount, effectData.Dur, function()
 									if tracked then
 										tracked.coconuts[coconutEntry] = nil
 									end
@@ -41839,7 +41873,7 @@ do
 							threadCount += 1
 							tracked.combococonuts[comboCoconutEntry] = true
 
-							threads.list[threadCount] = task.delay(effectData.Dur, function()
+							threads:Delay(threadCount, effectData.Dur, function()
 								if tracked then
 									tracked.combococonuts[comboCoconutEntry] = nil
 								end
@@ -41862,7 +41896,7 @@ do
 				tracked.precisegroup[effectData.ID] = effectData.FEID
 				threadCount += 1
 
-				threads.list[threadCount] = task.delay(2.5, function()
+				threads:Delay(threadCount, 2.5, function()
 					if tracked then
 						tracked.precise2[effectData.ID] = nil
 						tracked.precisegroup[effectData.ID] = nil
@@ -41912,7 +41946,7 @@ do
 					threadCount += 1
 					tracked.tokens[tokenEntry] = true
 
-					threads.list[threadCount] = task.delay(tokenData.Dur, function()
+					threads:Delay(threadCount, tokenData.Dur, function()
 						if tracked then
 							tracked.tokens[tokenEntry] = nil
 						end
@@ -41922,7 +41956,7 @@ do
 					threadCount += 1
 					tracked.tokenlink[tokenEntry] = true
 
-					threads.list[threadCount] = task.delay(tokenData.Dur, function()
+					threads:Delay(threadCount, tokenData.Dur, function()
 						if tracked then
 							tracked.tokenlink[tokenEntry] = nil
 						end
@@ -41949,7 +41983,7 @@ do
 			tracked[listName][tokenData.ID] = tokenEntry
 			threadCount += 1
 
-			threads.list[threadCount] = task.delay(tokenData.EndTime - workspace.ServerTime.Value, function()
+			threads:Delay(threadCount, tokenData.EndTime - workspace.ServerTime.Value, function()
 				if tracked then
 					tracked[listName][tokenData.ID] = nil
 				end
@@ -45057,9 +45091,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		end))
 
 		connections:Add("char", localPlayer.CharacterAdded:Connect(function()
-			threadCount += 1
-
-			connections:Add(threadCount, getHumanoid().Died:Connect(function()
+			connections:Add("died", getHumanoid().Died:Connect(function()
 				farmState.field = nil
 			end))
 		end))
@@ -63855,7 +63887,7 @@ do
 	if gethui then
 		local hui = gethui()
 		table.insert(guiParents, hui)
-		connections:Add("scripts", hui.ChildAdded:Connect(onMacrowareAdded))
+		connections:Add("scripts_hui", hui.ChildAdded:Connect(onMacrowareAdded))
 	end
 
 	for _, guiParent in ipairs(guiParents) do
