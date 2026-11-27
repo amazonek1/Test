@@ -63854,7 +63854,7 @@ do
 				end
 
 				local n, O = pcall(function()
-                    if cfg.sprouts.enabled and cfg.sprouts.ignoreEverythingElse then
+                    if cfg.sprouts.enabled and cfg.sprouts.ignoreEverythingElse and findSprout() then
                         farmSprouts()
                         return
                     end
