@@ -5421,7 +5421,7 @@ do
 		connections:Add("collectibles", workspace.Collectibles.ChildAdded:Connect(function(n)
 			local u = n.FrontDecal.Texture
 
-			if cfg.detected.fastraretween and not state.stop and not state.fasttween and not state.stopfasttween and (state.rares[string.match(u, "%d+")] or state.rares.Sticker and n:FindFirstChild("Spots")) then
+		if cfg.detected.fastraretween and not state.stop and not state.fasttween and not state.stopfasttween and not (cfg.sprouts.enabled and cfg.sprouts.ignoreEverythingElse and (state.sproutPriorityActive or state.sproutPriorityUntil and os.clock() < state.sproutPriorityUntil)) and (state.rares[string.match(u, "%d+")] or state.rares.Sticker and n:FindFirstChild("Spots")) then
 				v69(n.Position)
 			elseif u == "rbxassetid://1629547638" then
 				tracked.tokenlink[n] = true
@@ -41941,7 +41941,7 @@ do
 			end
 		end,
 		TokenSpawn = function(tokenData)
-			if not cfg.detected.fastraretween or not (not state.stop and not state.fasttween and not state.stopfasttween and not (not state.rares[string.match(tokenData.Icon, "%d+")] and (not state.rares.Sticker or not tokenData.Rainbow))) then
+			if not cfg.detected.fastraretween or not (not state.stop and not state.fasttween and not state.stopfasttween and not (cfg.sprouts.enabled and cfg.sprouts.ignoreEverythingElse and (state.sproutPriorityActive or state.sproutPriorityUntil and os.clock() < state.sproutPriorityUntil)) and not (not state.rares[string.match(tokenData.Icon, "%d+")] and (not state.rares.Sticker or not tokenData.Rainbow))) then
 				if tokenData.Icon ~= "rbxassetid://1629547638" then
 					local tokenEntry = { Name = true, Position = tokenData.Pos, Rainbow = tokenData.Rainbow, Icon = tokenData.Icon }
 					threadCount += 1
@@ -56860,17 +56860,25 @@ do
 
 	local function findSprout()
 		local v123 = {}
+		local stale = {}
 
 		for k in pairs(tracked.sprouts) do
+			if not k.Parent then
+				table.insert(stale, k)
+				continue
+			end
 			local name = k.BrickColor.Name
 			local field = getFieldAt(k.Position)
 			local sproutType = name == "Sage green" and "Basic" or name == "Light grey metallic" and "Rare" or name == "Medium blue" and "Moon" or name == "Alder" and "Gummy" or "Epic+"
 
 			if not field or not availableFields[field.Name] or field.Name ~= cfg.autofarm.field1 and not (not cfg.sprouts.fieldsblacklist or not cfg.sprouts.fieldsblacklist[field.Name]) then
-				tracked.sprouts[k] = nil
+				continue
 			elseif not (field.Name ~= "Coconut Field" or mobCooldown(monsterSpawners.CoconutCrab)) then
-				logger.log("Sprout: Cannot farm in Coconut Field: Coconut Crab is alive")
-				tracked.sprouts[k] = nil
+				if not state.sproutCrabWarned then
+					logger.log("Sprout: Cannot farm in Coconut Field: Coconut Crab is alive")
+					state.sproutCrabWarned = true
+				end
+				continue
 			elseif not (field.Name ~= cfg.autofarm.field1 and not (not cfg.sprouts.rarity3 or not ((sproutType ~= "Basic" or cfg.sprouts.rarity3.Basic) and (sproutType ~= "Rare" or cfg.sprouts.rarity3.Rare) and (sproutType ~= "Moon" or cfg.sprouts.rarity3.Moon) and (sproutType ~= "Gummy" or cfg.sprouts.rarity3.Gummy) and (sproutType ~= "Epic+" or cfg.sprouts.rarity3["Epic+"])))) then
 				if not v123.rarity then
 					v123 = { rarity = sproutType, v = k, field = field }
@@ -56884,6 +56892,9 @@ do
 					v123 = { rarity = sproutType, v = k, field = field }
 				end
 			end
+		end
+		for _, sprout in ipairs(stale) do
+			tracked.sprouts[sprout] = nil
 		end
 
 		return v123.v, v123.rarity, v123.field
@@ -56943,6 +56954,9 @@ do
 			stats["Total Sprouts"] = stats["Total Sprouts"] + 1
 			logger.log("Sprout: Found in", sproutField.Name, "(" .. sproutType .. ")")
 			setField(sproutField.Name)
+			if cfg.sprouts.ignoreEverythingElse then
+				state.sproutPriorityField = sproutField.Name
+			end
 			local now = os.clock()
 
             local function refreshTimer(startedAt)
@@ -56994,7 +57008,7 @@ do
 							farmState:Handle()
 						end
 
-                        farmStep({ loot = cfg.sprouts.collect == true })
+						farmStep({ loot = cfg.sprouts.collect or cfg.sprouts.ignoreEverythingElse })
 					else
 						local avoidList = { [tracked.mondo.HumanoidRootPart.Position] = 40 }
 
@@ -57002,7 +57016,7 @@ do
 							avoidList[k] = avoidRadius
 						end
 
-                        farmStep({ avoid = avoidList, skipoverlap = true, loot = cfg.sprouts.collect == true })
+						farmStep({ avoid = avoidList, skipoverlap = true, loot = cfg.sprouts.collect or cfg.sprouts.ignoreEverythingElse })
 					end
 				elseif shouldConvert() then
 					convertHoney()
@@ -57026,6 +57040,8 @@ do
                     now2 = refreshTimer(now2)
                     if findFieldSprout() then
                         now2 = os.clock()
+                    elseif cfg.sprouts.ignoreEverythingElse and findSprout() then
+                        break
                     elseif os.clock() - now2 >= 20 then
                         break
                     end
@@ -57043,6 +57059,8 @@ do
                     now2 = refreshTimer(now2)
                     if findFieldSprout() then
                         now2 = os.clock()
+                    elseif cfg.sprouts.ignoreEverythingElse and findSprout() then
+                        break
                     elseif os.clock() - now2 >= 20 then
                         break
                     end
@@ -57052,7 +57070,7 @@ do
 					end
 					goToField()
 
-					if cfg.sprouts.collect then
+					if cfg.sprouts.collect or cfg.sprouts.ignoreEverythingElse then
 						farmStep({ loot = true })
 					end
 
@@ -57080,6 +57098,30 @@ do
 				end
 			end
 		end
+	end
+
+	local function farmSproutsPriority()
+		state.sproutPriorityActive = true
+		while cfg.sprouts.enabled and cfg.sprouts.ignoreEverythingElse and not state.stop do
+			if findSprout() then
+				farmSprouts()
+			else
+				local fieldName = state.sproutPriorityField
+				if not (fieldName and state.sproutPriorityUntil and os.clock() < state.sproutPriorityUntil
+					and availableFields[fieldName]
+					and (fieldName == cfg.autofarm.field1 or not cfg.sprouts.fieldsblacklist or not cfg.sprouts.fieldsblacklist[fieldName])) then
+					break
+				end
+
+				reportStatus(1, fieldName)
+				setField(fieldName)
+				goToField()
+				farmStep({ loot = true })
+			end
+
+			RunService.Heartbeat:Wait()
+		end
+		state.sproutPriorityActive = nil
 	end
 
 	local killCommando
@@ -62048,7 +62090,11 @@ do
 				end
 
 				if cfg.sprouts.enabled then
-					farmSprouts()
+					if cfg.sprouts.ignoreEverythingElse and findSprout() then
+						farmSproutsPriority()
+					else
+						farmSprouts()
+					end
 				end
 
 				local interrupt = cfg.toys.interrupt or state.conversions >= cfg.toys.conversions
@@ -63366,7 +63412,11 @@ do
 			end
 
 			if cfg.sprouts.enabled then
-				farmSprouts()
+				if cfg.sprouts.ignoreEverythingElse and findSprout() then
+					farmSproutsPriority()
+				else
+					farmSprouts()
+				end
 			end
 
 			local interrupt = toys.interrupt or state.conversions >= toys.conversions
@@ -63854,10 +63904,12 @@ do
 				end
 
 				local n, O = pcall(function()
-                    if cfg.sprouts.enabled and cfg.sprouts.ignoreEverythingElse and findSprout() then
-                        farmSprouts()
-                        return
-                    end
+				state.sproutPriorityActive = nil
+				if cfg.sprouts.enabled and cfg.sprouts.ignoreEverythingElse
+					and (findSprout() or state.sproutPriorityUntil and os.clock() < state.sproutPriorityUntil) then
+					farmSproutsPriority()
+					return
+				end
 
 					if cfg.rbc.enabled then
 						rbcAmuletCheck()
@@ -64671,6 +64723,9 @@ which bees and get all 3 targets if
                                 if field then
                                     state.sproutActivity = state.sproutActivity or {}
                                     state.sproutActivity[field.Name] = os.clock()
+									if state.sproutPriorityActive and state.sproutPriorityField == field.Name then
+										state.sproutPriorityUntil = os.clock() + 20
+									end
                                 end
 							end
 						end))
@@ -64684,6 +64739,10 @@ which bees and get all 3 targets if
 						connections:Cancel("sprouts")
 						connections:Cancel("sprouts2")
                         state.sproutActivity = nil
+						state.sproutPriorityActive = nil
+						state.sproutPriorityField = nil
+						state.sproutPriorityUntil = nil
+						state.sproutCrabWarned = nil
 						table.clear(tracked.sprouts)
 					end
 				end, "sprouts", "enabled")
