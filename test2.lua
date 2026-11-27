@@ -637,6 +637,7 @@ local cfg = {
 	},
 	sprouts = {
 		enabled = false,
+        ignoreEverythingElse = false,
 		fieldsblacklist = false,
 		rarity3 = false,
 		plant = false,
@@ -56944,18 +56945,43 @@ do
 			setField(sproutField.Name)
 			local now = os.clock()
 
-			while not (not sprout.Parent or not (os.clock() - now < 300)) do
+            local function refreshTimer(startedAt)
+                -- Keep fast spawn/pop events even when they happen between farming steps.
+                local activityAt = state.sproutActivity and state.sproutActivity[sproutField.Name]
+                return math.max(startedAt, activityAt or startedAt)
+            end
+
+            local function findFieldSprout()
+                for candidate in tracked.sprouts do
+                    if candidate.Parent and getFieldAt(candidate.Position) == sproutField then
+                        return candidate
+                    end
+                end
+                return nil
+            end
+
+            while cfg.sprouts.enabled do
+                now = refreshTimer(now)
+                if not sprout.Parent then
+                    local nextSprout = findFieldSprout()
+                    if not nextSprout then
+                        break
+                    end
+                    sprout = nextSprout
+                    now = os.clock()
+                end
+                if os.clock() - now >= 300 then
+                    break
+                end
+
 				if not RunService.Heartbeat:Wait() then
 					break
 				end
 
-				if not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon or not shouldConvert(true) then
-					local newSprout, newSproutType = findSprout()
-
-					if not (not newSprout or not (newSprout ~= sprout and not ((newSproutType ~= "Rare" or sproutType ~= "Basic") and (newSproutType ~= "Moon" or not (sproutType == "Basic" or sproutType == "Rare")) and (newSproutType ~= "Epic" or not (sproutType == "Basic" or sproutType == "Rare" or sproutType == "Moon"))))) then
-						error("return", 0)
-					end
-
+                if cfg.sprouts.ignoreEverythingElse or cfg.sprouts.collect
+                    or not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon
+                    or not shouldConvert(true)
+                then
 					reportStatus(1, sproutField.Name)
 					goToField()
 
@@ -56968,7 +56994,7 @@ do
 							farmState:Handle()
 						end
 
-						farmStep({})
+                        farmStep({ loot = cfg.sprouts.collect == true })
 					else
 						local avoidList = { [tracked.mondo.HumanoidRootPart.Position] = 40 }
 
@@ -56976,12 +57002,17 @@ do
 							avoidList[k] = avoidRadius
 						end
 
-						farmStep({ avoid = avoidList, skipoverlap = true })
+                        farmStep({ avoid = avoidList, skipoverlap = true, loot = cfg.sprouts.collect == true })
 					end
 				elseif shouldConvert() then
 					convertHoney()
 				end
 			end
+
+            if not cfg.sprouts.enabled then
+                return
+            end
+            now = refreshTimer(now)
 
 			if os.clock() - now >= 300 then
 				tracked.sprouts[sprout] = nil
@@ -56991,7 +57022,14 @@ do
 			if not cfg.sprouts.plant or cfg.autofarm.field1 ~= sproutField.Name or not cfg.sprouts.amount or not (not not (cfg.sprouts.left > 0) and (sproutField.Name ~= "Mountain Top Field" or not tracked.mondo) and (sproutField.Name ~= "Coconut Field" or mobCooldown(monsterSpawners.CoconutCrab)) and (not cfg.sprouts.plantday and not cfg.sprouts.plantnight or not ((not cfg.sprouts.plantnight or not (Lighting.ClockTime >= 19 or Lighting.ClockTime <= 5)) and (not cfg.sprouts.plantday or not (Lighting.ClockTime < 19) or not (Lighting.ClockTime > 5))))) then
 				local now2 = os.clock()
 
-				while os.clock() - now2 < 20 do
+                while cfg.sprouts.enabled do
+                    now2 = refreshTimer(now2)
+                    if findFieldSprout() then
+                        now2 = os.clock()
+                    elseif os.clock() - now2 >= 20 then
+                        break
+                    end
+
 					if not RunService.Heartbeat:Wait() then
 						break
 					end
@@ -57001,7 +57039,14 @@ do
 			else
 				local now2 = os.clock()
 
-				while os.clock() - now2 < 20 do
+                while cfg.sprouts.enabled do
+                    now2 = refreshTimer(now2)
+                    if findFieldSprout() then
+                        now2 = os.clock()
+                    elseif os.clock() - now2 >= 20 then
+                        break
+                    end
+
 					if not RunService.Heartbeat:Wait() then
 						break
 					end
@@ -63809,6 +63854,11 @@ do
 				end
 
 				local n, O = pcall(function()
+                    if cfg.sprouts.enabled and cfg.sprouts.ignoreEverythingElse then
+                        farmSprouts()
+                        return
+                    end
+
 					if cfg.rbc.enabled then
 						rbcAmuletCheck()
 					end
@@ -64606,12 +64656,22 @@ which bees and get all 3 targets if
 						connections:Add("sprouts", workspace.Sprouts.ChildAdded:Connect(function(G)
 							if G.Name == "Sprout" then
 								tracked.sprouts[G] = true
+                                local field = getFieldAt(G.Position)
+                                if field then
+                                    state.sproutActivity = state.sproutActivity or {}
+                                    state.sproutActivity[field.Name] = os.clock()
+                                end
 							end
 						end))
 
 						connections:Add("sprouts2", workspace.Sprouts.ChildRemoved:Connect(function(G)
 							if G.Name == "Sprout" then
 								tracked.sprouts[G] = nil
+                                local field = getFieldAt(G.Position)
+                                if field then
+                                    state.sproutActivity = state.sproutActivity or {}
+                                    state.sproutActivity[field.Name] = os.clock()
+                                end
 							end
 						end))
 
@@ -64623,6 +64683,8 @@ which bees and get all 3 targets if
 					elseif not n then
 						connections:Cancel("sprouts")
 						connections:Cancel("sprouts2")
+                        state.sproutActivity = nil
+						table.clear(tracked.sprouts)
 					end
 				end, "sprouts", "enabled")
 
@@ -64630,6 +64692,7 @@ which bees and get all 3 targets if
 				sproutFolder.AddDropdown("Sprout Rarity", { "Basic", "Rare", "Moon", "Gummy", "Epic+" }, nil, nil, "sprouts", "rarity3", { Multiple = true, Blacklist = true })
 				sproutFolder.AddSwitch("Auto Plant Sprouts", nil, "sprouts", "plant")
 				sproutFolder.AddSwitch("Collect Tokens", nil, "sprouts", "collect")
+                sproutFolder.AddSwitch("Ignore Everything Else", nil, "sprouts", "ignoreEverythingElse")
 				sproutFolder.AddSwitch("Plant During Day Only", nil, "sprouts", "plantday")
 				sproutFolder.AddSwitch("Plant During Night Only", nil, "sprouts", "plantnight")
 
