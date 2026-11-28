@@ -53887,59 +53887,69 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 			if blenderState then
 				local recipeInfo = secureCall(gameApi.Blender, blenderState.Recipe)
-				local floor = math.floor
-				local clamp = math.clamp
-				local baseElapsed = playerCache.PlaytimeAtLoad + (playerCache.OfflineProgressTime or 0)
-				local loadTime = playerCache.LoadTime
-				local startTime = blenderState.StartTime
+				if not recipeInfo or not recipeInfo.Time then
+					return "failed", blenderState.Recipe, nil, "Recipe unavailable"
+				end
 
-				if not (blenderState.Count <= floor(clamp((baseElapsed + (workspace:GetServerTimeNow() - loadTime) - startTime) / (blenderState.Count * recipeInfo.Time), 0, 1) * blenderState.Count)) then
-					local totalTime = blenderState.Count * recipeInfo.Time
-					local baseElapsed2 = playerCache.PlaytimeAtLoad + (playerCache.OfflineProgressTime or 0)
-					local loadTime2 = playerCache.LoadTime
-					local startTime2 = blenderState.StartTime
-					local remainingTime = totalTime - (baseElapsed2 + (workspace:GetServerTimeNow() - loadTime2) - startTime2)
-					setTimer("Blender", os.time() + remainingTime)
-					return
+				local baseElapsed = playerCache.PlaytimeAtLoad + (playerCache.OfflineProgressTime or 0)
+				local elapsed = baseElapsed + workspace:GetServerTimeNow() - playerCache.LoadTime - blenderState.StartTime
+				local remainingTime = math.max(0, blenderState.Count * recipeInfo.Time - elapsed)
+
+				if remainingTime > 0 then
+					local readyAt = os.time() + remainingTime
+					if not getTimer("Blender") or math.abs(getTimer("Blender") - readyAt) > 2 then
+						setTimer("Blender", readyAt)
+					end
+					return "crafting", blenderState.Recipe, blenderState.Count, remainingTime
 				end
 
 				logger.log("Claiming x" .. blenderState.Count, blenderState.Recipe, "from Blender")
 				goTo(workspace.Toys.Blender.Platform.Position, "Blender")
 				gameApi:Event("BlenderCommand", "StopOrder")
 				gameApi:CacheSet("BlenderState", nil)
+				gameApi:CacheUpdate()
+				setTimer("Blender", nil)
 				task.wait(1)
 				error("return", 0)
 			end
 
 			if checkOnly then
-				return
+				return "idle"
 			end
+
 			local recipeInfo = secureCall(gameApi.Blender, recipe)
-			local requiredIngredients = {}
+			if not recipeInfo or not recipeInfo.Ingredients or not count or count <= 0 then
+				return "failed", recipe, nil, "Recipe unavailable"
+			end
+
 			local missingIngredients = {}
-
-			for _, ingredient in ipairs(recipeInfo.Ingredients) do
-				table.insert(requiredIngredients, { Category = ingredient.Category, Type = ingredient.Type, Amount = ingredient.Amount * count })
-			end
-
-			for _, requiredIngredient in ipairs(requiredIngredients) do
+			for _, ingredient in recipeInfo.Ingredients do
+				local required = ingredient.Amount * count
+				local requiredIngredient = { Category = ingredient.Category, Type = ingredient.Type, Amount = required }
 				if not secureCall(gameApi.ItemPackages.PlayerHas, requiredIngredient, playerCache) then
-					table.insert(missingIngredients, requiredIngredient)
+					local categoryInventory = playerCache[ingredient.Category]
+					local owned = ingredient.Category == "Honey" and localPlayer.CoreStats.Honey.Value
+						or type(categoryInventory) == "table" and categoryInventory[ingredient.Type] or 0
+					local missing = math.max(1, required - (owned or 0))
+
+					if locations.blender[ingredient.Type] then
+						local status, activeRecipe, activeCount, detail = useBlender(ingredient.Type, missing, speedUp, logPrefix)
+						if status == "crafting" then
+							return status, activeRecipe, activeCount, detail
+						end
+						if status == "missing" then
+							table.insert(missingIngredients, detail)
+						else
+							table.insert(missingIngredients, string.gsub(ingredient.Type, "(%l)(%u)", "%1 %2") .. " x" .. missing)
+						end
+					else
+						table.insert(missingIngredients, string.gsub(ingredient.Type, "(%l)(%u)", "%1 %2") .. " x" .. missing)
+					end
 				end
 			end
 
-            for _, missingIngredient in missingIngredients do
-				if cfg.toys.progblender then
-					logger.log(logPrefix, "Crafting x" .. count, recipe)
-					logger.log(logPrefix, "Missing x" .. missingIngredient.Amount, missingIngredient.Type)
-				end
-
-				if locations.blender[missingIngredient.Type] then
-					useBlender(missingIngredient.Type, missingIngredient.Amount, speedUp, logPrefix)
-				end
-
-				setTimer("Blender", os.time() + 15)
-				return
+			if #missingIngredients > 0 then
+				return "missing", recipe, nil, table.concat(missingIngredients, ", ")
 			end
 
 			logger.log(logPrefix, "Crafting x" .. count, recipe)
@@ -53954,7 +53964,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				if not (not speedUp or not inventory:Has({ Ticket = count / recipeInfo.AutoCompletePerTicket })) then
 					gameApi:Event("BlenderCommand", "SpeedUpOrder")
 				end
+				return "crafting", recipe, count, craftTime
 			end
+			return "failed", recipe, nil, "Blender rejected the order"
 		end
 
 		local function nectarCondenser(label)
@@ -62413,6 +62425,22 @@ do
 		end
 	end
 
+	local function setProgressionStatus(progression, message)
+		local text = "Status: " .. message
+		local logMessage = string.gsub(message, " %(%d%d:%d%d:%d%d%)", "")
+		if progression.logStatus ~= logMessage then
+			progression.logStatus = logMessage
+			if cfg.toys.progblender and (string.find(message, "Crafting", 1, true) or string.find(message, "Missing", 1, true)) then
+				logger.log("Auto Progression:", logMessage)
+			end
+		end
+		progression.status = text
+
+		if controls["Progression Status"] then
+			controls["Progression Status"].Text = text
+		end
+	end
+
 	remoteData = {
 		default = {
 			{
@@ -62719,6 +62747,7 @@ do
 			local data = nil
 			local hasEmptyCell = nil
 			local blenderQueue = {}
+			local missingPurchase = nil
 			local ipairs_ = ipairs
 			local route = cfg.toys.route or progression.default
 
@@ -63079,6 +63108,10 @@ do
 									if costPart.Category ~= "Honey" or not (value < costPart.Amount) then
 										if not (costPart.Category == "Honey" or secureCall(gameApi.ItemPackages.PlayerHas, costPart, playerData)) then
 											canAfford = false
+											local categoryInventory = playerData[costPart.Category]
+											local owned = type(categoryInventory) == "table" and (categoryInventory[costPart.Type] or 0) or 0
+											local itemName = string.gsub(costPart.Type, "(%l)(%u)", "%1 %2")
+											missingPurchase = missingPurchase or "Missing " .. itemName .. " x" .. math.max(1, costPart.Amount - owned) .. " for " .. nextItem
 
 											if not (itemCategory == "Sprinkler" or not routeItem.Craft) then
 												table.insert(blenderQueue, { Cost = costPart, Item = nextItem, Tickets = routeItem.BlenderTickets })
@@ -63086,6 +63119,7 @@ do
 										end
 									else
 										canAfford = false
+											missingPurchase = missingPurchase or "Missing Honey x" .. (costPart.Amount - value) .. " for " .. nextItem
 									end
 								end
 
@@ -63316,35 +63350,47 @@ do
 				end
 			end
 
-			if not badgeGateOpen then
-			else
-				local ok = not getTimer("Blender")
+			if playerData.BlenderState then
+				local status, recipe, count, remaining = useBlender(nil, nil, nil, nil, true)
+				if status == "crafting" then
+					local recipeName = string.gsub(recipe, "(%l)(%u)", "%1 %2")
+					setProgressionStatus(progression, "Crafting " .. recipeName .. " x" .. count .. " (" .. formatTime(remaining) .. ")")
+				else
+					setProgressionStatus(progression, "Blender recipe unavailable: " .. tostring(recipe))
+				end
+				return
+			end
 
-				if not ok then
-					local now = os.time()
-					ok = getTimer("Blender") < now
+			local ingredientBlocker = nil
+			local rawBlocker = nil
+			for i = #blenderQueue, 1, -1 do
+				local blenderItem = blenderQueue[i]
+				local itemType = blenderItem.Cost.Type
+				local owned = (playerData.Eggs and playerData.Eggs[itemType]) or 0
+				local missing = blenderItem.Cost.Amount - owned
+				if missing <= 0 then
+					continue
 				end
 
-				if ok then
-					for i = #blenderQueue, 1, -1 do
-						if not (not getTimer("Blender") or not (os.time() < getTimer("Blender"))) then
-							return
-						end
-						local blenderItem = blenderQueue[i]
-						local type_ = blenderItem.Cost.Type
+				local itemName = string.gsub(itemType, "(%l)(%u)", "%1 %2")
+				if not locations.blender[itemType] then
+					rawBlocker = rawBlocker or "Missing " .. itemName .. " x" .. missing .. " for " .. blenderItem.Item
+					continue
+				end
 
-						if not locations.blender[type_] then
-							if cfg.toys.progblender then
-								logger.log("Auto Progression (" .. blenderItem.Item .. "):", "Missing x" .. blenderItem.Cost.Amount - (playerData.Eggs[type_] or 0), type_)
-							end
-						else
-							useBlender(type_, blenderItem.Cost.Amount - (playerData.Eggs[type_] or 0), blenderItem.Tickets, blenderItem.Item .. ":")
-						end
-					end
+				local status, recipe, count, detail = useBlender(itemType, missing, blenderItem.Tickets, blenderItem.Item .. ":")
+				if status == "crafting" then
+					local recipeName = string.gsub(recipe, "(%l)(%u)", "%1 %2")
+					setProgressionStatus(progression, "Crafting " .. recipeName .. " x" .. count .. " for " .. blenderItem.Item)
+					return
+				elseif status == "missing" then
+					ingredientBlocker = ingredientBlocker or "Missing " .. detail .. " for " .. itemName .. " (" .. blenderItem.Item .. ")"
 				else
-					useBlender(nil, nil, nil, nil, true)
+					ingredientBlocker = ingredientBlocker or "Blender could not start " .. itemName .. " for " .. blenderItem.Item
 				end
 			end
+
+			setProgressionStatus(progression, ingredientBlocker or rawBlocker or missingPurchase or "Waiting for purchase requirements")
 		end,
 	}
 
@@ -63424,10 +63470,6 @@ do
 
 			if not interrupt and not intwhitelist then
 				if toys.enabled then
-					if toys.prog then
-						remoteData:Handle()
-					end
-
 					if toys.wealthclock then
 						toyUse:Do("Wealth Clock")
 					end
@@ -63435,10 +63477,6 @@ do
 			else
 				if not (not interrupt and not intwhitelist.Combat) then
 					v128()
-				end
-
-				if not (not toys.enabled or not toys.prog) then
-					remoteData:Handle()
 				end
 
 				if not (not cfg.planters.enabled or not interrupt and not intwhitelist.Planters) then
@@ -63907,8 +63945,14 @@ do
 				state.sproutPriorityActive = nil
 				if cfg.sprouts.enabled and cfg.sprouts.ignoreEverythingElse
 					and (findSprout() or state.sproutPriorityUntil and os.clock() < state.sproutPriorityUntil) then
+					if cfg.toys.prog then
+						setProgressionStatus(remoteData, "Waiting for sprouts")
+					end
 					farmSproutsPriority()
 					return
+				end
+				if cfg.toys.prog then
+					remoteData:Handle()
 				end
 
 					if cfg.rbc.enabled then
@@ -65875,8 +65919,17 @@ which bees and get all 3 targets if
 			local Progression = toys.AddFolder("Progression")
 			Progression.AddLabel("Default route is blue.")
 			controls["Next Item"] = Progression.AddLabel("Next item: ?")
+			controls["Progression Status"] = Progression.AddLabel("Status: Idle")
+			controls["Progression Status"].TextWrapped = true
+			controls["Progression Status"].TextYAlignment = Enum.TextYAlignment.Top
+			controls["Progression Status"].Size = UDim2.new(1, 0, 0, 48)
 			controls["Hive Slot"] = Progression.AddLabel("Next hive slot: 0?")
-			controls["Auto Progression"] = Progression.AddSwitch("Auto Progression", nil, "toys", "prog")
+			controls["Auto Progression"] = Progression.AddSwitch("Auto Progression", function(enabled)
+				remoteData.time = nil
+				remoteData.status = nil
+				remoteData.logStatus = nil
+				controls["Progression Status"].Text = enabled and "Status: Checking..." or "Status: Idle"
+			end, "toys", "prog")
 			Progression.AddSwitch("Show Blender Messages", nil, "toys", "progblender")
 
 			Progression.AddTextBox("Import Route", function(routeText)
