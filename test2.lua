@@ -43664,6 +43664,22 @@ Content-Disposition: form-data; name="payload_json"
 				local copy = deepCopy(payload)
 				copy.roblox_account_id = tostring(localPlayer.UserId)
 				copy.hidebranding = nil
+				local honey12h = {}
+
+				for i = 0, 180 do
+					local sample = copy.honey_12h[tostring(i)]
+					if sample == nil then
+						sample = copy.honey_12h[i]
+					end
+					if sample ~= nil then
+						table.insert(honey12h, sample)
+					end
+				end
+
+				if #honey12h == 0 then
+					honey12h[1] = value
+				end
+				copy.honey_12h = honey12h
 
 				if not copy.statsold then
 					copy.statsold = discord.stats
