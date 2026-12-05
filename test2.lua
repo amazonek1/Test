@@ -759,6 +759,11 @@ local gameGui = {
 	Dialog = localPlayer.PlayerGui.ScreenGui.NPC,
 }
 
+local function isRbcChallengeActive(): boolean
+    local challenge = gameGui.RBChallenge
+    return challenge.Visible and challenge.Position.X.Scale < 0.9
+end
+
 local planterInfo = {
 	["Paper Planter"] = 1,
 	["Ticket Planter"] = 2,
@@ -55278,6 +55283,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		end
 
 		shouldConvert = function(v124, v125)
+			if isRbcChallengeActive() then
+				return false
+			end
+
 			local bagFill = bagPercent()
 
 			if not (not v124 or not cfg.convert.convertHoney or not (not buffs.FestiveBlessing and not not (cfg.convert.convertHoneyAt <= bagFill))) then
@@ -55807,10 +55816,20 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 		end
 
-		convertHoney = function()
+		convertHoney = function(convertBalloonForRbc: boolean?, rbcTask: TextLabel?)
+			if isRbcChallengeActive() then
+				if convertBalloonForRbc == nil then
+					return
+				end
+			elseif convertBalloonForRbc ~= nil then
+				return
+			end
+
 			local ok = not cfg.convert.convertHiveBalloon or not getHiveBalloon()
 
-			if ok then
+			if convertBalloonForRbc ~= nil then
+				logger.log(convertBalloonForRbc and "RBC: Converting hive balloon" or "RBC: Converting bag")
+			elseif ok then
 				logger.log("Converting honey")
 			elseif not cfg.convert.alwaysConvertBalloon then
 				if (buffs.Balloon and buffs.Balloon.Percent.Size.Y.Scale * 60 or 0) <= cfg.convert.convertHiveBalloonAt or not (not cfg.convert.convert6xBubbleBloat or not buffs.BubbleBloat or not (buffs.BubbleBloat.Size.Y.Scale > 0.8)) then
@@ -55822,16 +55841,43 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				logger.log("Converting hive balloon")
 			end
 
-			while not (not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon or not shouldConvert(nil, true)) do
+			while true do
+				if rbcTask and string.find(rbcTask.Text, "Complete") then
+					break
+				end
+
+				local shouldContinue
+
+				if convertBalloonForRbc ~= nil then
+					shouldContinue = isRbcChallengeActive()
+						and (localPlayer.CoreStats.Pollen.Value > 0 or convertBalloonForRbc and getHiveBalloon())
+				else
+					shouldContinue = (cfg.convert.convertHoney or cfg.convert.convertHiveBalloon)
+						and shouldConvert(nil, true)
+				end
+
+				if not shouldContinue then
+					break
+				end
+
 				if not RunService.Heartbeat:Wait() then
 					break
 				end
+
+				if isRbcChallengeActive() ~= (convertBalloonForRbc ~= nil) then
+					break
+				end
+
+				if rbcTask and string.find(rbcTask.Text, "Complete") then
+					break
+				end
+
 				local v124 = false
 
 				local ok2, result = pcall(function()
 					closePopups()
 
-					if not (not cfg.toys.enabled or not cfg.boosters.enabled2 or not cfg.boosters.allowed) then
+					if convertBalloonForRbc == nil and not (not cfg.toys.enabled or not cfg.boosters.enabled2 or not cfg.boosters.allowed) then
 						pickBoostedField(nil, true)
 					end
 
@@ -55844,11 +55890,21 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 					end
 
-					if not (not cfg.convert.convertHiveBalloon or not cfg.convert.useEnzymesBalloon or not getHiveBalloon()) then
+					if isRbcChallengeActive() ~= (convertBalloonForRbc ~= nil) then
+						v124 = true
+						return
+					end
+
+					if rbcTask and string.find(rbcTask.Text, "Complete") then
+						v124 = true
+						return
+					end
+
+					if convertBalloonForRbc == nil and not (not cfg.convert.convertHiveBalloon or not cfg.convert.useEnzymesBalloon or not getHiveBalloon()) then
 						useItems({ Skip = true, Enzymes = true })
 					end
 
-					if not (not cfg.beesmas.coolbreeze or buffs.CoolBreeze) then
+					if convertBalloonForRbc == nil and not (not cfg.beesmas.coolbreeze or buffs.CoolBreeze) then
 						local ok = not cache.Materials.snowflake
 
 						if not ok then
@@ -55869,7 +55925,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					if activateResult == "To Make Honey, Collect Pollen From Flower Fields" then
 						v124 = true
 					elseif activateResult == "Stop Making Honey" then
-						if cfg.convert.festivegift then
+						if convertBalloonForRbc == nil and cfg.convert.festivegift then
 							for k in pairs(tracked.tokens) do
 								if not ((k.Name ~= true or k.Icon ~= "rbxassetid://2652424740") and (k.Name == true or k.FrontDecal.Texture ~= "rbxassetid://2652424740") or not ((localPlayer.SpawnPos.Value.Position - k.Position).magnitude < 25)) then
 									farmFor({
@@ -55912,6 +55968,18 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					reportStatus(2)
 				else
 					break
+				end
+			end
+
+			if convertBalloonForRbc ~= nil or isRbcChallengeActive() then
+				local stopped, stopError = pcall(function()
+					if input:pressActivateButton() == "Stop Making Honey" then
+						input:pressActivateButton(true)
+					end
+				end)
+
+				if not stopped then
+					logger.warn("Failed to stop RBC hive conversion:", stopError)
 				end
 			end
 
@@ -61160,7 +61228,7 @@ do
         return 0
     end
 
-    local function shouldConvertRbcTask(convertTasks: { TextLabel }, pollen: number, capacity: number): (boolean, boolean)
+    local function shouldConvertRbcTask(convertTasks: { TextLabel }, pollen: number, capacity: number): (boolean, boolean, boolean, TextLabel?)
         local hasConvertTask = false
         local balloonPollen = #convertTasks > 0 and getRbcHiveBalloonPollen() or 0
 
@@ -61171,13 +61239,17 @@ do
                 local enoughPollen = remaining and remaining > 0 and pollen + balloonPollen >= remaining
                 local bagFullWithoutBalloon = balloonPollen == 0 and capacity > 0 and pollen >= capacity
 
-                if enoughPollen or bagFullWithoutBalloon then
-                    return true, true
+                if enoughPollen then
+                    return true, true, pollen < remaining, convertTask
+                end
+
+                if bagFullWithoutBalloon then
+                    return true, true, false, convertTask
                 end
             end
         end
 
-        return false, hasConvertTask
+        return false, hasConvertTask, false, nil
     end
 
 	local rbcAmuletCheck
@@ -61785,7 +61857,7 @@ do
 						local needGumdrops = nil
 						local hasPollenQuest = nil
 
-                        local convertForTask, hasConvertTask = shouldConvertRbcTask(
+                        local convertForTask, hasConvertTask, convertBalloon, convertTask = shouldConvertRbcTask(
                             convertTasks,
                             localPlayer.CoreStats.Pollen.Value,
                             localPlayer.CoreStats.Capacity.Value
@@ -61793,8 +61865,18 @@ do
 
                         if convertForTask then
                             logger.log("RBC: Converting for hive task")
-                            convertHoney()
+                            convertHoney(convertBalloon, convertTask)
                             continue
+                        end
+
+                        if not hasConvertTask then
+                            local pollen = localPlayer.CoreStats.Pollen.Value
+                            local capacity = localPlayer.CoreStats.Capacity.Value
+
+                            if capacity > 0 and pollen >= capacity then
+                                convertHoney(false)
+                                continue
+                            end
                         end
 
 						local cogmowerTask = nil
@@ -61807,11 +61889,6 @@ do
 						end
 
 						if not cogmowerTask and (not cfg.rbc.goldcogmowers or not (currentRound < 20)) or not rbc:HandleCogmowers(cogmowerTask) then
-                            local farmInsteadOfConvert = hasConvertTask
-                                or (not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon)
-                                or not shouldConvert(true)
-
-                            if farmInsteadOfConvert then
 								if not (not cfg.toys.stickerstacker or not (not not (state.bees >= 15) and not buffs["Sticker Stacker"])) then
 									local ok4 = not toyUse.time["Sticker Stacker"]
 
@@ -62129,9 +62206,6 @@ do
 										range = 50,
 									})
 								end
-							elseif shouldConvert() then
-								convertHoney()
-							end
 
 							continue
 						end
