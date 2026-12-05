@@ -61116,6 +61116,70 @@ do
 		end,
 	}
 
+    local function getRbcConvertRemaining(taskText: string): number?
+        local plainText = taskText:gsub(",", "")
+        local progressText, goalText = plainText:match("(%d+)%s*/%s*(%d+)")
+        local progress = progressText and tonumber(progressText)
+        local goal = goalText and tonumber(goalText)
+
+        if progress and goal then
+            return math.max(goal - progress, 0)
+        end
+
+        local goalFromDescription = plainText:match("[Cc]onvert[^%d]*(%d+)")
+        return goalFromDescription and tonumber(goalFromDescription) or nil
+    end
+
+    local function getRbcHiveBalloonPollen(): number
+        local balloons = workspace:FindFirstChild("Balloons")
+        local hiveBalloons = balloons and balloons:FindFirstChild("HiveBalloons")
+
+        if not hiveBalloons then
+            return 0
+        end
+
+        for _, balloon in hiveBalloons:GetChildren() do
+            local root = balloon:FindFirstChild("BalloonRoot")
+
+            if root and root.Position.X == localPlayer.SpawnPos.Value.Position.X then
+                local body = balloon:FindFirstChild("BalloonBody")
+                local attach = body and body:FindFirstChild("GuiAttach")
+                local gui = attach and attach:FindFirstChild("Gui")
+                local bar = gui and gui:FindFirstChild("Bar")
+                local label = bar and bar:FindFirstChild("TextLabel")
+
+                if label then
+                    local plainAmount = label.Text:gsub(",", "")
+                    return tonumber(plainAmount) or 0
+                end
+
+                return 0
+            end
+        end
+
+        return 0
+    end
+
+    local function shouldConvertRbcTask(convertTasks: { TextLabel }, pollen: number, capacity: number): (boolean, boolean)
+        local hasConvertTask = false
+        local balloonPollen = #convertTasks > 0 and getRbcHiveBalloonPollen() or 0
+
+        for _, convertTask in convertTasks do
+            if not string.find(convertTask.Text, "Complete") then
+                hasConvertTask = true
+                local remaining = getRbcConvertRemaining(convertTask.Text)
+                local enoughPollen = remaining and remaining > 0 and pollen + balloonPollen >= remaining
+                local bagFullWithoutBalloon = balloonPollen == 0 and capacity > 0 and pollen >= capacity
+
+                if enoughPollen or bagFullWithoutBalloon then
+                    return true, true
+                end
+            end
+        end
+
+        return false, hasConvertTask
+    end
+
 	local rbcAmuletCheck
 
 	rbcAmuletCheck = function()
@@ -61721,20 +61785,17 @@ do
 						local needGumdrops = nil
 						local hasPollenQuest = nil
 
-						for _, convertTask in ipairs(convertTasks) do
-							if not string.find(convertTask.Text, "Complete") then
-								if bagPercent() > 50 then
-									convertHoney()
-									break
-								else
-									local value = localPlayer.CoreStats.Pollen.Value
-									if tonumber(string.match(string.gsub(convertTask.Text, ",", ""), "%d+")) < value then
-										convertHoney()
-										break
-									end
-								end
-							end
-						end
+                        local convertForTask, hasConvertTask = shouldConvertRbcTask(
+                            convertTasks,
+                            localPlayer.CoreStats.Pollen.Value,
+                            localPlayer.CoreStats.Capacity.Value
+                        )
+
+                        if convertForTask then
+                            logger.log("RBC: Converting for hive task")
+                            convertHoney()
+                            continue
+                        end
 
 						local cogmowerTask = nil
 
@@ -61746,7 +61807,11 @@ do
 						end
 
 						if not cogmowerTask and (not cfg.rbc.goldcogmowers or not (currentRound < 20)) or not rbc:HandleCogmowers(cogmowerTask) then
-							if not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon or not shouldConvert(true) then
+                            local farmInsteadOfConvert = hasConvertTask
+                                or (not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon)
+                                or not shouldConvert(true)
+
+                            if farmInsteadOfConvert then
 								if not (not cfg.toys.stickerstacker or not (not not (state.bees >= 15) and not buffs["Sticker Stacker"])) then
 									local ok4 = not toyUse.time["Sticker Stacker"]
 
