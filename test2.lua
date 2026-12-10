@@ -42239,19 +42239,24 @@ do
 			end
 
 			if not hasMods then
-				ui.Notify("Auto " .. amuletPools, "No mods configured")
+				ui.Notify("Auto " .. amuletTitle, "No mods configured")
 				return
 			end
 
 			for k, groupMods in pairs(modConfig) do
 				local poolInfo = amuletPools[tonumber(string.match(k, "%d+"))]
 				local select = poolInfo and poolInfo.Select or 1
+				local passivePool = false
 				local wantedCount = 0
 				local requiredCount = 0
 				local matchedCount = 0
 
 				for k2, modOption in pairs(groupMods) do
 					if not (k2 == "Amount" or not modOption[1]) then
+						if string.find(k2, "+Passive:", 1, true) then
+							passivePool = true
+						end
+
 						wantedCount += 1
 
 						if modOption[2] then
@@ -42260,8 +42265,23 @@ do
 					end
 				end
 
+				if passivePool then
+					local rolledPassives = 0
+
+					for _, popupLine in ipairs(popupLines) do
+						if string.find(popupLine, "+Passive:", 1, true) then
+							rolledPassives += 1
+						end
+					end
+
+					select = math.max(select, rolledPassives)
+				end
+
 				if select < requiredCount then
-					ui.Notify("Auto " .. amuletPools, "Required mods exceed pool amount")
+					if not passivePool then
+						ui.Notify("Auto " .. amuletTitle, "Required mods exceed pool amount")
+					end
+
 					return
 				end
 
@@ -42360,86 +42380,212 @@ do
 			end
 		end
 
-		autoStarAmulet = function()
-			local finished = nil
+        autoStarAmulet = function(): ()
+            local finished = false
 
-			while not (not RunService.Heartbeat:Wait() or finished) do
-				local ok, result = pcall(function()
-					if not cfg.amulet.star3 or not cfg.amulet.star4 then
-						ui.Notify("Auto Star Amulet", "No amulet config set")
-						controls["Auto Star Amulet"].Set(false)
-						finished = true
-						return
-					end
+            local function stop(reason: string): ()
+                finished = true
+                logger.warn(reason)
+                ui.Notify("Auto Star Amulet", reason)
+                controls["Auto Star Amulet"].Set(false)
+            end
 
-					logger.log("Doing", cfg.amulet.star3, "Star Amulet Generator")
-					local label = cfg.amulet.star3 .. " Star Amulet Generator"
-					local generator = workspace.Toys[label]
-					goTo(generator.Platform.Position, label)
-					local rewardsPopUp = localPlayer.PlayerGui.ScreenGui.RewardsPopUp
-					local activateButton = gameGui.ActivateButton
+            local function equippedSignature(): string?
+                local cache = gameApi:Cache()
 
-					while true do
-						if localPlayer.CoreStats.Honey.Value > 1e10 then
-							if not RunService.Heartbeat:Wait() then
-								return
-							end
+                for _, amulet in pairs(cache and cache.Amulets or {}) do
+                    if type(amulet.Type) == "string" and string.find(amulet.Type, "Star Amulet", 1, true) then
+                        local description = secureCall(gameApi.Amulets, amulet)
 
-							if not rewardsPopUp.Visible or not string.find(rewardsPopUp.AmuletFrame.Title.Text, "Supreme Star Amulet") then
-								local now = os.clock()
+                        if type(description) == "string" then
+                            return amulet.Type .. "\n" .. description
+                        end
+                    end
+                end
 
-								while activateButton.BackgroundColor3 ~= Color3.fromRGB(50, 131, 255) and os.clock() - now < 2 do
-									RunService.Heartbeat:Wait()
-								end
+                return nil
+            end
 
-								secureCall(gameApi.Toys, localPlayer, generator)
+            local function configuredMods(): (boolean, number)
+                local hasMods = false
+                local passiveCount = 0
 
-								if not (cfg.amulet.star3 ~= "Supreme" or not (localPlayer.CoreStats.Honey.Value > 5e11)) then
-									input:questionBox(cfg.misc.rolldouble, 2)
-								end
-							end
+                for _, group in pairs(cfg.amulet.star4) do
+                    for name, mod in pairs(group) do
+                        if name ~= "Amount" and type(mod) == "table" and mod[1] then
+                            hasMods = true
 
-							local now = os.clock()
+                            if string.find(name, "+Passive:", 1, true) then
+                                passiveCount += 1
+                            end
+                        end
+                    end
+                end
 
-							while not rewardsPopUp.Visible and os.clock() - now < 2 do
-								RunService.Heartbeat:Wait()
-							end
+                return hasMods, passiveCount
+            end
 
-							task.wait(0.5)
-							if not rewardsPopUp.Visible then
-								break
-							end
+            while not finished and RunService.Heartbeat:Wait() do
+                local ok, result = pcall(function(): ()
+                    if not cfg.amulet.star3 or type(cfg.amulet.star4) ~= "table" then
+                        stop("No amulet config set")
+                        return
+                    end
 
-							if not (not string.find(rewardsPopUp.AmuletFrame.Title.Text, "Star Amulet") or not amuletMatches(cfg.amulet.star4, rewardsPopUp.AmuletFrame.Title.Text)) then
-								logger.log("Found", cfg.amulet.star4, "Star Amulet")
+                    local hasMods = configuredMods()
 
-								while rewardsPopUp.Visible do
-									task.wait(1)
-								end
-							end
+                    if not hasMods then
+                        stop("No amulet stats selected")
+                        return
+                    end
 
-							if rewardsPopUp.Visible then
-								local noButton = rewardsPopUp.NoButton
+                    local label = cfg.amulet.star3 .. " Star Amulet Generator"
+                    local generator = workspace.Toys[label]
+                    local rewardsPopUp = localPlayer.PlayerGui.ScreenGui.RewardsPopUp
+                    local questionBox = localPlayer.PlayerGui.ScreenGui.QuestionBox
+                    local activateButton = gameGui.ActivateButton
+                    logger.log("Doing", cfg.amulet.star3, "Star Amulet Generator")
 
-								while rewardsPopUp.Visible do
-									input:pressButton(noButton, true, true)
-								end
-							end
-						else
-							return
-						end
-					end
+                    while not finished do
+                        if not rewardsPopUp.Visible then
+                            local honey = localPlayer.CoreStats.Honey.Value
+                            local hasSelectedMods, passiveCount = configuredMods()
 
-					logger.warn("Failed to get info for Star Amulet")
-				end)
+                            if not hasSelectedMods then
+                                stop("No amulet stats selected")
+                                return
+                            end
 
-				if not ok and result ~= "return" then
-					task.wait()
-					logger.warn(result)
-					task.wait(1)
-				end
-			end
-		end
+                            if passiveCount > 1 and not cfg.misc.rolldouble then
+                                stop("Two passives selected: enable Roll Double Passive")
+                                return
+                            end
+
+                            if cfg.amulet.star3 == "Supreme" and cfg.misc.rolldouble and honey < 5e11 then
+                                stop("Not enough honey for a double-passive roll")
+                                return
+                            end
+
+                            if honey < 1e10 then
+                                stop("Not enough honey for another Star Amulet roll")
+                                return
+                            end
+
+                            goTo(generator.Platform.Position, label)
+                            local readyAt = os.clock()
+
+                            while activateButton.BackgroundColor3 ~= Color3.fromRGB(50, 131, 255)
+                                and os.clock() - readyAt < 2 do
+                                RunService.Heartbeat:Wait()
+                            end
+
+                            secureCall(gameApi.Toys, localPlayer, generator)
+                            local rolledAt = os.clock()
+
+                            while not rewardsPopUp.Visible and os.clock() - rolledAt < 10 do
+                                if questionBox.Visible then
+                                    input:questionBox(cfg.misc.rolldouble, 0)
+                                end
+
+                                RunService.Heartbeat:Wait()
+                            end
+
+                            if not rewardsPopUp.Visible then
+                                stop("No Star Amulet result appeared; stopped to avoid another purchase")
+                                return
+                            end
+                        end
+
+                        task.wait(0.25)
+                        local popupReadyAt = os.clock()
+
+                        while rewardsPopUp.Visible
+                            and (not string.find(rewardsPopUp.AmuletFrame.Title.Text, "Star Amulet", 1, true)
+                                or rewardsPopUp.AmuletFrame.InfoNew.Text == "")
+                            and os.clock() - popupReadyAt < 5 do
+                            RunService.Heartbeat:Wait()
+                        end
+
+                        if not rewardsPopUp.Visible then
+                            continue
+                        end
+
+                        if not string.find(rewardsPopUp.AmuletFrame.Title.Text, "Star Amulet", 1, true)
+                            or rewardsPopUp.AmuletFrame.InfoNew.Text == "" then
+                            logger.warn("Waiting for the reward popup to be closed manually")
+
+                            while rewardsPopUp.Visible do
+                                RunService.Heartbeat:Wait()
+                            end
+
+                            continue
+                        end
+
+                        local previousAmulet = equippedSignature()
+                        local matched = amuletMatches(cfg.amulet.star4, rewardsPopUp.AmuletFrame.Title.Text)
+                        local manualChoice = matched == true
+
+                        if matched then
+                            logger.log("Matching Star Amulet found; waiting for Keep Old or Replace")
+
+                            while rewardsPopUp.Visible do
+                                RunService.Heartbeat:Wait()
+                            end
+                        else
+                            local dismissAt = os.clock()
+
+                            while rewardsPopUp.Visible and os.clock() - dismissAt < 3 do
+                                input:pressButton(rewardsPopUp.NoButton, true, true)
+
+                                if rewardsPopUp.Visible then
+                                    task.wait(0.15)
+                                end
+                            end
+
+                            if rewardsPopUp.Visible then
+                                manualChoice = true
+                                logger.warn("Keep Old did not close the popup; waiting for your choice")
+
+                                while rewardsPopUp.Visible do
+                                    RunService.Heartbeat:Wait()
+                                end
+                            end
+                        end
+
+                        local currentAmulet = equippedSignature()
+
+                        if manualChoice and (not currentAmulet or currentAmulet == previousAmulet) then
+                            local updatedAt = os.clock()
+
+                            while os.clock() - updatedAt < 3 do
+                                RunService.Heartbeat:Wait()
+                                currentAmulet = equippedSignature()
+
+                                if currentAmulet and currentAmulet ~= previousAmulet then
+                                    break
+                                end
+                            end
+                        end
+
+                        if currentAmulet and currentAmulet ~= previousAmulet then
+                            logger.log("Star Amulet changed; stopping Auto Star Amulet")
+                            finished = true
+                            controls["Auto Star Amulet"].Set(false)
+                            return
+                        end
+
+                        if matched then
+                            logger.log("Kept old Star Amulet; rolling again")
+                        end
+                    end
+                end)
+
+                if not ok and result ~= "return" then
+                    logger.warn(result)
+                    task.wait(1)
+                end
+            end
+        end
 
 		autoMoonAmulet = function()
 			local finished = nil
@@ -60974,6 +61120,10 @@ do
 				cogType = "cogs"
 			end
 
+			if not goldcogs then
+				return false
+			end
+
 			if goldcogs then
 				if cfg.rbc.mask then
 					if not localPlayer.Character:FindFirstChild(cfg.rbc.redmask) then
@@ -60995,19 +61145,17 @@ do
 				while true do
 					if os.clock() - now < (cogType == "goldcogs" and 6 or 1) then
 						if RunService.Heartbeat:Wait() then
+							if goldcogs and not tracked[cogType][goldcogs.Parent] then
+								goldcogs = nil
+							end
+
 							if goldcogs then
 								now = os.clock()
 							end
 
-							goldcogs = v131.Mob(cogType)
-
-							if cogField.Name ~= "Mountain Top Field" or not tracked.mondo then
+							if goldcogs then
 								local farmOptions = {}
 								goToField()
-
-								if cfg.combat.avoidmobs then
-									getAggroMobs()
-								end
 
 								if not (not cfg.autofarm.autosprinkler or farmState.field == cogField.Name) then
 									farmState:Handle()
@@ -61035,7 +61183,7 @@ do
 									for k in pairs(tracked.cogs) do
 										local Body = k:FindFirstChild("Body")
 
-										if Body then
+										if Body and Body ~= goldcogs then
 											farmOptions[Body.Position] = 20
 										end
 									end
@@ -61043,7 +61191,7 @@ do
 									for k in pairs(tracked.goldcogs) do
 										local Body = k:FindFirstChild("Body")
 
-										if Body then
+										if Body and Body ~= goldcogs then
 											farmOptions[Body.Position] = 20
 										end
 									end
@@ -61059,7 +61207,7 @@ do
 									for k, entitySet in pairs(getupvalue(require(ReplicatedStorage.LocalFlyingEntity).Destroy, 3)) do
 										if not (k == "Bee" or k == "Mechsquito") then
 											for k2 in pairs(entitySet) do
-												if k2.Alive then
+												if k2.Alive and (k2.Pos - goldcogs.Position).Magnitude >= 6 then
 													local field = getFieldAt(k2.Pos)
 
 													if not (not field or field.Name ~= cogField.Name) then
@@ -61083,15 +61231,17 @@ do
 									rbc.Avoid(farmOptions, k.Start, k.End, 10)
 								end
 
-								farmStep({
-									rbc = true,
-									avoid = farmOptions,
-									origin = goldcogs and goldcogs.Position or nil,
-									range = goldcogs and 44 or nil,
-									skipoverlap = true,
-								})
-							else
-								killMondo(true, true)
+								if distanceTo(goldcogs.Position, true) > 20 then
+									getHumanoid():MoveTo(goldcogs.Position)
+								else
+									farmStep({
+										rbc = true,
+										avoid = farmOptions,
+										origin = goldcogs.Position,
+										range = 20,
+										skipoverlap = true,
+									})
+								end
 							end
 
 							continue
@@ -61101,10 +61251,7 @@ do
 					break
 				end
 
-				if (not allowNormalCogs or string.find(allowNormalCogs.Text, "Complete")) and (not cfg.rbc.goldcogmowers or not v131.Mob("goldcogs", true)) then
-					return true
-				end
-				v131:HandleCogmowers(allowNormalCogs)
+				return true
 			end
 		end,
 		Mob = function(mobType, v132)
@@ -61856,6 +62003,11 @@ do
 						local v140 = nil
 						local needGumdrops = nil
 						local hasPollenQuest = nil
+
+						if cfg.rbc.goldcogmowers and currentRound < 20 and rbc.Mob("goldcogs", true) then
+							rbc:HandleCogmowers(nil)
+							continue
+						end
 
                         local convertForTask, hasConvertTask, convertBalloon, convertTask = shouldConvertRbcTask(
                             convertTasks,
@@ -62888,6 +63040,10 @@ do
 			end
 		end,
 		Handle = function(progression)
+			if isRbcChallengeActive() then
+				return
+			end
+
 			if progression.time then
 				local time = progression.time
 				if os.clock() - time < 3 then
@@ -64106,13 +64262,20 @@ do
 					farmSproutsPriority()
 					return
 				end
+				if isRbcChallengeActive() then
+					if cfg.rbc.enabled then
+						rbcAmuletCheck()
+					end
+					return
+				end
+
 				if cfg.toys.prog then
 					remoteData:Handle()
 				end
 
-					if cfg.rbc.enabled then
-						rbcAmuletCheck()
-					end
+				if cfg.rbc.enabled then
+					rbcAmuletCheck()
+				end
 
 					closePopups()
 					v127()
